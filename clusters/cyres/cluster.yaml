@@ -1,0 +1,31 @@
+# Non-secret identifiers for this cluster, read by the workflow skills (/plan, /status, /provision).
+# Secrets are referenced by path only. Unknowns are TODO: ask the user, don't guess.
+name: cyres
+description: NAv6Cloud department Proxmox cluster (shared with other teams)
+environment: prod
+provider: proxmox
+scope: managed_vms_only        # change only the VMs under proxmox.managed_vms; everything else belongs to other teams
+network:
+  subnet: 10.207.160.0/23      # same LAN as ../br: check IPs against both
+  gateway: 10.207.160.1
+  dns: [10.207.160.116, 10.207.160.117]
+  search: nav6.usm.my
+  ip_assignment: static (cluster convention); pfSense 10.207.160.2 DHCP pool 10.207.161.1-250 overlaps static hosts
+proxmox:
+  cluster_name: NAv6Cloud
+  version: "7.4 (proxmox5: 7.1-7)"
+  endpoint: https://10.207.160.177:8006
+  nodes: {proxmon: 10.202.13.46, proxmox3: 10.207.160.174, proxmox5: 10.207.160.176, proxmox6: 10.207.160.177, proxmox7: 10.207.160.178}
+  keychain: pve-cyres            # Keychain services pve-cyres-readonly, pve-cyres-admin
+  token_dir: ~/.cyres-proxmox  # legacy token files, used only until migrated to Keychain
+  api_helper: bin/pve
+  vmid_range: TODO             # IDs 100-155 are mostly other teams'; use /cluster/nextid and confirm
+  default_node: TODO
+  storage: local-lvm
+  storage_by_node: {proxmox6: local-lvm-pve6}
+  iso_storage: local           # node-local: upload ISOs to the target node
+  bridge: vmbr0
+  install_method: autoinstall-iso   # proxmox5 (PVE 7.1) has no import-from
+  template: TODO
+  managed_vms:
+    147: {name: cti, node: proxmox5, ip: 10.207.161.13}   # DHCP, not reserved yet

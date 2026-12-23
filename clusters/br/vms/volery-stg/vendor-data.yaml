@@ -1,0 +1,103 @@
+#cloud-config
+# Vendor data for the Volery staging VMs on br (volery-stg-ca, volery-stg-fleet, volery-stg-core).
+# Lives on pve1 as local:snippets/volery-stg-vendor.yaml and is attached with
+#   cicustom: vendor=local:snippets/volery-stg-vendor.yaml
+# Proxmox still generates the user data (user, SSH key, password, hostname) and the network config from the VM's own
+# cloud-init fields, so this file holds no secrets: snippets are readable by anyone with access to the node.
+# sudo needs the user's password: set cipassword on each VM before its first start, or sudo can't be used at all
+# (recovery then via `qm guest exec` on pve1).
+# Network facts behind the choices (tested from the LAN 2026-12-21): HTTPS to archive.ubuntu.com and security.ubuntu.com
+# works and avoids the HTTP resets seen on VMs 100/104; IPv6 has no internet route; NTP to the Ubuntu pool and to the
+# Cisco gateway 10.207.160.1 answers.
+
+write_files:
+  # init stage: in place before apt runs in the config stage.
+  - path: /etc/apt/apt.conf.d/99lan-network
+    permissions: "0644"
+    content: |
+      Acquire::ForceIPv4 "true";
+      Acquire::Retries "5";
+      Acquire::http::Timeout "30";
+      Acquire::https::Timeout "30";
+  # chrony on noble reads /etc/chrony/sources.d/*.sources; the Ubuntu pools stay as the other sources.
+  - path: /etc/chrony/sources.d/lan.sources
+    permissions: "0644"
+    content: |
+      server 10.207.160.1 iburst
+  # Container logs: the "local" driver rotates by itself (json-file grows without limit).
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {"log-driver": "local"}
+  # sudo needs the user's password (set with the VM's cipassword). Ubuntu's default user, which Proxmox renames to
+  # `user`, comes with NOPASSWD:ALL. This file makes later cloud-init runs (a new instance-id after any cloud-init
+  # change in Proxmox) write the password rule instead. It isn't read on the first boot, so runcmd fixes that one.
+  - path: /etc/cloud/cloud.cfg.d/99-sudo-password.cfg
+    permissions: "0644"
+    content: |
+      system_info:
+        default_user:
+          sudo: ["ALL=(ALL) ALL"]
+  - path: /usr/local/sbin/sudo-needs-password
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # Drops NOPASSWD from cloud-init's sudo rules, checked with visudo before it replaces the file.
+      set -eu
+      f=/etc/sudoers.d/90-cloud-init-users
+      [ -f "$f" ] || exit 0
+      tmp=$(mktemp)
+      sed 's/NOPASSWD://g' "$f" > "$tmp"
+      visudo -cqf "$tmp"
+      install -m 0440 -o root -g root "$tmp" "$f"
+      rm -f "$tmp"
+  - path: /usr/local/sbin/install-docker
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # Docker CE + compose plugin from Docker's apt repo, with the signing key checked against its published fingerprint.
+      set -eu
+      fpr=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+      install -d -m 0755 /etc/apt/keyrings
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      got=$(gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | awk -F: '/^fpr/ {print $10; exit}')
+      if [ "$got" != "$fpr" ]; then echo "docker key fingerprint mismatch: $got" >&2; rm -f /etc/apt/keyrings/docker.asc; exit 1; fi
+      chmod 0644 /etc/apt/keyrings/docker.asc
+      . /etc/os-release
+      printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: %s\nComponents: stable\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/docker.asc\n' \
+        "$VERSION_CODENAME" "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/docker.sources
+      apt-get update
+      DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      systemctl enable --now docker
+
+apt:
+  preserve_sources_list: false
+  primary:
+    - arches: [default]
+      uri: https://archive.ubuntu.com/ubuntu
+  security:
+    - arches: [default]
+      uri: https://security.ubuntu.com/ubuntu
+
+package_update: true
+package_upgrade: true
+packages:
+  - qemu-guest-agent
+  - chrony            # replaces systemd-timesyncd (the packages conflict)
+  - ca-certificates
+  - curl
+  - gnupg
+
+# Password logins over SSH stay off (keys only); the password is for sudo and the Proxmox console.
+ssh_pwauth: false
+
+runcmd:
+  - /usr/local/sbin/sudo-needs-password
+  - systemctl enable --now qemu-guest-agent chrony
+  - /usr/local/sbin/install-docker
+
+# Reboot once at the end of the first boot, so a new kernel from the upgrade is running.
+power_state:
+  mode: reboot
+  message: first-boot setup done, rebooting
+  condition: true

@@ -1,0 +1,30 @@
+# Non-secret identifiers for this cluster, read by the workflow skills (/cluster-plan, /cluster-status, /provision).
+# Secrets are referenced by path only. Unknowns are TODO: ask the user, don't guess.
+name: gpu
+description: proxmon2, standalone Proxmox GPU host (NVIDIA A10), not part of NAv6Cloud
+environment: prod
+provider: proxmox
+scope: managed_vms_only
+network:
+  subnet: 10.202.12.0/22
+  gateway: 10.202.15.254
+  dns: [10.202.1.1, 8.8.8.8]   # 10.207.160.116/.117 refuse this subnet
+  ip_assignment: static
+proxmox:
+  cluster_name: standalone     # no corosync; don't join a cluster without the user's say-so
+  version: "9.2"
+  endpoint: https://10.202.13.47:8006
+  nodes: {proxmon2: 10.202.13.47}
+  keychain: pve-gpu            # Keychain services pve-gpu-readonly (iqrar@pam!readonly), pve-gpu-admin (iqrar@pam!iqrar)
+  api_helper: bin/pve
+  vmid_range: TODO             # next free 101 on 2026-11-23
+  default_node: proxmon2
+  storage: local-lvm
+  iso_storage: local
+  bridge: vmbr0
+  install_method: cloud-image
+  image: TODO                  # Ubuntu noble cloud image in /var/lib/vz/import/ (file name not recorded)
+  template: TODO
+  gpu: {model: NVIDIA A10 24GB, pci: "af:00.0", ids: "10de:2236", numa_node: 1, driver_on_host: vfio-pci}
+  managed_vms:
+    100: {name: gpu01, node: proxmon2, ip: 10.202.13.225}

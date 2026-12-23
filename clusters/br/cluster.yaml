@@ -1,0 +1,42 @@
+# Non-secret identifiers for this cluster, read by the workflow skills (/plan, /status, /provision).
+# Secrets are referenced by path only. Unknowns are TODO: ask the user, don't guess.
+name: br
+description: BitRanger 2-node Proxmox cluster (owner BR)
+environment: prod
+provider: proxmox
+scope: managed_vms_only        # change only the VMs under proxmox.managed_vms; others need the user's say-so
+network:
+  subnet: 10.207.160.0/23      # same LAN as ../cyres: check IPs against both
+  gateway: 10.207.160.1
+  dns: [10.207.160.116, 10.207.160.117]
+  search: nav6.usm.my
+  ip_assignment: static from the network admin, or DHCP with a pfSense (10.207.160.2) reservation
+  # .153-.155 (Volery staging, picked 2026-12-21) are now in use by VMs 106-108 under proxmox.managed_vms.
+  # Checked free 2026-12-21: no ping/ARP from pve1, no PTR on .116/.117, not in any br (8) or cyres (54) guest config.
+  # Network admin informed by the user 2026-12-21. Rejected nearby: .165 (hulk-ilo), .168 (elasticsearch).
+  reserved_ips: {}
+proxmox:
+  cluster_name: BitRanger
+  version: "8.4"
+  endpoint: https://10.207.160.172:8006
+  nodes: {pve: 10.207.160.173, pve1: 10.207.160.172}
+  keychain: pve-br            # Keychain services pve-br-readonly, pve-br-admin
+  token_dir: ~/.br-proxmox     # legacy token files, used only until migrated to Keychain
+  api_helper: bin/pve
+  vmid_range: TODO             # no range agreed; use /cluster/nextid until set
+  protected_vmids: [101, 102, 103, 200, 201]
+  default_node: pve1           # most free RAM and disk
+  storage: local-lvm
+  iso_storage: local
+  bridge: vmbr0
+  install_method: cloud-image
+  image: local:import/noble-server-cloudimg-amd64.qcow2
+  template: TODO               # no VM template yet
+  managed_vms:
+    100: {name: br-vm01, node: pve1, ip: 10.207.160.103}
+    104: {name: owlsight-mra, node: pve1, ip: 10.207.160.106}
+    105: {name: fs-domainvalidator, node: pve1, ip: 10.207.160.107, type: lxc}
+    # Volery staging (2026-12-21). Cloud-init vendor snippet: vms/volery-stg/vendor-data.yaml = local:snippets/volery-stg-vendor.yaml on pve1.
+    106: {name: volery-stg-ca, node: pve1, ip: 10.207.160.153, host: ca.stg.volery.bitranger.io}
+    107: {name: volery-stg-fleet, node: pve1, ip: 10.207.160.154, host: fleet.stg.volery.bitranger.io}
+    108: {name: volery-stg-core, node: pve1, ip: 10.207.160.155, host: core.stg.volery.bitranger.io}

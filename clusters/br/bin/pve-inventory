@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Print a cluster inventory (nodes, storage, guests, templates, ISOs) using bin/pve."""
+import json, os, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+G = 1024 ** 3
+
+
+def api(path):
+    out = subprocess.run([os.path.join(HERE, "pve"), path], capture_output=True, text=True, timeout=30)
+    try:
+        return json.loads(out.stdout).get("data")
+    except json.JSONDecodeError:
+        return None
+
+
+res = api("/cluster/resources") or []
+nodes = sorted((r for r in res if r["type"] == "node"), key=lambda r: r["node"])
+stor = sorted((r for r in res if r["type"] == "storage"), key=lambda r: (r["storage"], r["node"]))
+guests = sorted((r for r in res if r["type"] in ("qemu", "lxc")), key=lambda r: r["vmid"])
+
+print("== Nodes")
+for n in nodes:
+    print(f"{n['node']:9} {n['status']:8} {n.get('maxcpu', 0):>3} cpu {100 * n.get('cpu', 0):5.1f}%  "
+          f"mem {n.get('mem', 0) / G:6.1f}/{n.get('maxmem', 0) / G:6.1f}G  "
+          f"rootfs {n.get('disk', 0) / G:5.0f}/{n.get('maxdisk', 0) / G:5.0f}G  up {n.get('uptime', 0) // 86400}d")
+
+print("\n== Storage (per node)")
+for s in stor:
+    pct = 100 * s.get("disk", 0) / s["maxdisk"] if s.get("maxdisk") else 0
+    print(f"{s['storage']:15} {s['node']:9} {s['status']:11} shared={s.get('shared', 0)} {s.get('plugintype', ''):8} "
+          f"{s.get('disk', 0) / G:7.0f}/{s.get('maxdisk', 0) / G:7.0f}G {pct:4.0f}%  {s.get('content', '')}")
+
+print("\n== Guests")
+for g in guests:
+    print(f"{g['vmid']:>4} {g['type']:4} {g['node']:9} {g['status']:8} tmpl={g.get('template', 0)} "
+          f"{g.get('maxcpu', 0):>2}c {g.get('maxmem', 0) / G:5.1f}G mem {g.get('maxdisk', 0) / G:6.0f}G disk  "
+          f"{g.get('name', '')}  pool={g.get('pool', '')}")
+used = {g["vmid"] for g in guests}
+print("next free vmid:", api("/cluster/nextid"))
+
+print("\n== ISOs / templates (online nodes, iso+vztmpl storages)")
+seen = set()
+for s in stor:
+    if s["status"] != "available" or not ({"iso", "vztmpl"} & set(s.get("content", "").split(","))):
+        continue
+    key = s["storage"] if s.get("shared") else (s["storage"], s["node"])
+    if key in seen:
+        continue
+    seen.add(key)
+    for c in api(f"/nodes/{s['node']}/storage/{s['storage']}/content") or []:
+        if c.get("content") in ("iso", "vztmpl"):
+            print(f"{s['node']:9} {c['volid']:70} {c.get('size', 0) / G:6.1f}G")
+
+print("\n== Pools")
+for p in api("/pools") or []:
+    print(p.get("poolid"), "-", p.get("comment", ""))

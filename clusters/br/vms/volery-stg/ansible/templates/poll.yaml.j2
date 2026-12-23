@@ -1,0 +1,6 @@
+# Managed by Ansible (infra/clusters/br/vms/volery-stg/ansible). Changes here are
+# overwritten on the next run. What doco-cd on {{ inventory_hostname }} deploys.
+{{ [{'url': volery_repo_url,
+     'reference': volery_repo_ref,
+     'interval': poll_interval,
+     'deployments': doco_cd_deployments[stg_role]}] | to_nice_yaml(indent=2) }}

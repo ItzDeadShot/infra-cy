@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Read-only target check for a Proxmox cluster folder (cwd = clusters/<name>/). Called by bin/target-check.
+# Confirms bin/pve points at a node listed in cluster.yaml, the read-only token exists (Keychain item or file; never read here), and
+# GET /cluster/status reports cluster.yaml's proxmox.cluster_name. Prints one line; never prints a token.
+set -uo pipefail
+fail() { echo "TARGET CHECK: FAIL ($(basename "$PWD")) - $*"; exit 1; }
+field() { sed -n "s/^[[:space:]]*$1:[[:space:]]*//p" cluster.yaml | head -1 | sed 's/[[:space:]]*#.*//; s/^"//; s/"$//'; }
+want=$(field cluster_name); nodes=$(field nodes)
+[ -n "$want" ] && [ -n "$nodes" ] || fail "cluster.yaml lacks proxmox.cluster_name or proxmox.nodes"
+[ -x bin/pve ] || fail "no bin/pve API helper in this folder (cluster.yaml api_helper: $(field api_helper))"
+read -r host src < <(bin/pve --whoami) || fail "bin/pve --whoami failed"
+case "$nodes" in *": $host,"*|*": $host}"*) ;;
+  *) fail "API host $host (PVE_HOST=${PVE_HOST:-unset}) is not a node of this cluster: $nodes";; esac
+case "$src" in
+  keychain:*-admin) fail "no read-only token (Keychain item ${src#keychain:} would be used, which needs your password); create the -readonly item";;
+  keychain:*) security find-generic-password -s "${src#keychain:}" >/dev/null 2>&1 || fail "Keychain item ${src#keychain:} not found";;
+  *) [ -s "$src" ] || fail "token file $src is missing or empty";;
+esac
+json=$(bin/pve GET /cluster/status 2>&1) || fail "GET /cluster/status via $host failed: ${json:0:200}"
+python3 -I - "$want" "$host" "$src" "$json" "$(basename "$PWD")" <<'PY'
+import json, os, sys
+want, host, tok, raw, folder = sys.argv[1:]
+try:
+    data = json.loads(raw).get("data")
+except Exception:
+    data = None
+if not data:
+    print(f"TARGET CHECK: FAIL ({folder}) - /cluster/status via {host} returned no data (token invalid or lacks Sys.Audit?): {raw[:160]!r}")
+    sys.exit(1)
+cl = [d for d in data if d.get("type") == "cluster"]
+name = cl[0].get("name") if cl else "standalone"
+if name != want:
+    print(f"TARGET CHECK: FAIL ({folder}) - API at {host} is cluster '{name}', cluster.yaml says '{want}'. Wrong target.")
+    sys.exit(1)
+nodes = sorted((d for d in data if d.get("type") == "node"), key=lambda d: d.get("name", ""))
+nl = ",".join(f"{n.get('name')}({'online' if n.get('online') else 'OFFLINE'})" for n in nodes)
+if tok.startswith("keychain:"):
+    base, kind = tok, "read-only, Keychain"
+else:
+    base = os.path.basename(tok)
+    kind = {"token-ro": "read-only, legacy file", "token": "ADMIN, legacy file: move tokens to Keychain"}.get(base, "custom PVE_TOKEN_FILE")
+q = f" quorate={bool(cl[0].get('quorate'))}" if cl else ""
+print(f"TARGET CHECK: OK ({folder}) cluster={name} host={host}{q} nodes={nl} token={base} ({kind})")
+PY

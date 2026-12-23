@@ -1,0 +1,43 @@
+# Managed by Ansible (infra/clusters/br/vms/volery-stg/ansible). Changes here are
+# overwritten on the next run.
+#
+# doco-cd polls the volery repo and deploys this VM's part of deploy/staging. It has
+# the Docker socket, so it is root on this VM, as any deploy agent is. No port is
+# published: it only polls out (its HTTP listener serves the healthcheck inside).
+name: doco-cd
+
+services:
+  doco-cd:
+    image: {{ doco_cd_image }}
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: info
+      VERSION_CHECK_ENABLED: "false"
+      POLL_CONFIG_FILE: /etc/doco-cd/poll.yaml
+      # Decrypts this VM's SOPS secrets in its own copy of the repo.
+      SOPS_AGE_KEY_FILE: /run/secrets/age_key
+      # Git over HTTPS as the GitHub App, for github.com only.
+      GITHUB_APP_ID: "{{ github_app_id }}"
+      GITHUB_APP_INSTALLATION_ID: "{{ github_app_installation_id }}"
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github_app_key
+      GIT_AUTH_DOMAINS: |
+        - domains: [github.com]
+    # DOCKER_AUTH_CONFIG: the GHCR login (machine account token).
+    env_file: [/etc/volery/doco-cd/registry.env]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - data:/data
+      - /etc/volery/doco-cd/poll.yaml:/etc/doco-cd/poll.yaml:ro
+    secrets: [age_key, github_app_key]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+secrets:
+  age_key:
+    file: /etc/volery/age.key
+  github_app_key:
+    file: /etc/volery/doco-cd/github-app.pem
+
+volumes:
+  data:
+    name: doco-cd-data

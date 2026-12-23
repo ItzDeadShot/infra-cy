@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Grab a PNG of a VM's console via the Proxmox VNC websocket (no root needed, uses the API token).
+# Usage: bin/pve-screenshot <node> <vmid> <out.png>
+here=$(cd "$(dirname "$0")/.." && pwd)
+exec "$here/.venv/bin/python" -I "$here/bin/pve_screenshot.py" "$@"

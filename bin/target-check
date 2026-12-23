@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Provider-agnostic target check. Run from a cluster folder: ../../bin/target-check [--report]
+# Reads `provider:` from ./cluster.yaml and runs .claude/skills/provider-<provider>/scripts/target-check.
+# Exit 0 = OK, 1 = FAIL. With --report it always exits 0 (used by skill injection so Claude sees the FAIL line).
+set -uo pipefail
+report=0; [ "${1:-}" = --report ] && report=1
+out() { echo "$1"; [ $report = 1 ] && exit 0; exit "$2"; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+[ -f cluster.yaml ] || out "TARGET CHECK: FAIL - no cluster.yaml in $PWD (start Claude in clusters/<name>/)" 1
+p=$(sed -n 's/^provider:[[:space:]]*//p' cluster.yaml | head -1 | sed 's/[[:space:]]*#.*//' | tr -d '"'"'"' ')
+[ -n "$p" ] || out "TARGET CHECK: FAIL - cluster.yaml has no top-level provider:" 1
+s="$root/.claude/skills/provider-$p/scripts/target-check"
+[ -x "$s" ] || out "TARGET CHECK: FAIL - no provider skill for '$p' (expected $s)" 1
+msg=$("$s"); rc=$?
+out "$msg" $rc

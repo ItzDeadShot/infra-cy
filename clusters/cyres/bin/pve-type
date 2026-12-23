@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Type text into a VM console via the API sendkey call (US layout). Usage: bin/pve-type <node> <vmid> <text>
+Use a literal newline or the two characters \\n for Enter."""
+import os, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SPECIAL = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", ".": "dot", "/": "slash", ",": "comma",
+           ";": "semicolon", "'": "apostrophe", "`": "grave_accent", "[": "bracket_left", "]": "bracket_right",
+           "\\": "backslash", "\t": "tab"}
+SHIFTED = {"_": "minus", "+": "equal", ">": "dot", "<": "comma", "?": "slash", ":": "semicolon", '"': "apostrophe",
+           "|": "backslash", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8",
+           "(": "9", ")": "0", "{": "bracket_left", "}": "bracket_right", "~": "grave_accent"}
+
+
+def key(c):
+    if c.islower() or c.isdigit():
+        return c
+    if c.isupper():
+        return "shift-" + c.lower()
+    if c in SPECIAL:
+        return SPECIAL[c]
+    if c in SHIFTED:
+        return "shift-" + SHIFTED[c]
+    raise SystemExit(f"no key mapping for {c!r}")
+
+
+node, vmid, text = sys.argv[1], sys.argv[2], sys.argv[3].replace("\\n", "\n")
+sys.path.insert(0, HERE)
+from pve_auth import auth  # noqa: E402
+TOKEN = auth("admin")  # one Keychain prompt for the whole text
+ENV = dict(os.environ, PVE_TOKEN_STDIN="1")
+for c in text:
+    subprocess.run([os.path.join(HERE, "pve"), "PUT", f"/nodes/{node}/qemu/{vmid}/sendkey",
+                    "--data-urlencode", f"key={key(c)}", "-o", "/dev/null"], check=True, env=ENV, input=TOKEN + "\n", text=True)

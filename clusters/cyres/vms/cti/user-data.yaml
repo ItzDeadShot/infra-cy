@@ -1,0 +1,36 @@
+#cloud-config
+# Ubuntu 24.04 autoinstall for VM "cti" (proxmox5). The password-hash and pubkey placeholders are filled in by bin/build-autoinstall-iso
+# from ~/.cyres-proxmox/<vm>-iqrar.password, so no secret lives in this repo.
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  timezone: Asia/Kuala_Lumpur
+  identity:
+    hostname: cti
+    username: iqrar
+    realname: iqrar
+    password: "@@PASSWORD_HASH@@"
+  ssh:
+    install-server: true
+    allow-pw: false
+    authorized-keys:
+      - "@@SSH_PUBKEY@@"
+  network:
+    version: 2
+    ethernets:
+      lan:
+        match:
+          name: "en*"
+        dhcp4: true
+  storage:
+    layout:
+      name: lvm
+      sizing-policy: all
+  packages:
+    - qemu-guest-agent
+  late-commands:
+    - curtin in-target -- systemctl enable qemu-guest-agent
+  # Power off (not reboot) so the CD is not booted again; the host side then switches boot to the disk.
+  shutdown: poweroff

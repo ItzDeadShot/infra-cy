@@ -1,0 +1,29 @@
+# Non-secret identifiers for this cluster, read by the workflow skills (/cluster-plan, /cluster-status, /provision).
+# Secrets are referenced by path only. Unknowns are TODO: ask the user, don't guess.
+# Common fields at the top level; provider-specific fields under the provider's key.
+name: NAME
+description: TODO
+environment: TODO              # prod | staging | lab
+provider: proxmox
+scope: managed_vms_only        # change only the VMs under <provider>.managed_vms
+network:
+  subnet: TODO
+  gateway: TODO
+  dns: [TODO]
+  ip_assignment: TODO
+proxmox:
+  cluster_name: TODO           # from GET /cluster/status; "standalone" for a single host without a cluster
+  version: TODO
+  endpoint: https://TODO:8006
+  nodes: {TODO: TODO}          # {node-name: ip, ...} on one line (bin/target-check reads it)
+  keychain: pve-NAME           # Keychain services pve-NAME-readonly, pve-NAME-admin
+  api_helper: TODO             # bin/pve once copied from another cluster and retargeted
+  vmid_range: TODO             # [first, last] or TODO (then /cluster/nextid is used)
+  default_node: TODO
+  storage: TODO
+  iso_storage: local
+  bridge: vmbr0
+  install_method: TODO         # cloud-image | autoinstall-iso
+  image: TODO
+  template: TODO
+  managed_vms: {}

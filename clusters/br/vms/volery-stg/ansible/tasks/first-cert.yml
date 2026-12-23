@@ -1,0 +1,74 @@
+# One service's first certificate, in its TLS volume (cert: volume, owner, names).
+# Skipped when the volume already has one: its sidecar renews it from then on.
+
+# The docker CLI, not community.docker.docker_volume: that module needs Python's
+# requests library on the VM.
+- name: "{{ cert.volume }}: is there a volume?"
+  ansible.builtin.command:
+    argv: [docker, volume, inspect, "{{ cert.volume }}"]
+  register: has_volume
+  changed_when: false
+  failed_when: false
+
+- name: "{{ cert.volume }}: the volume exists"
+  ansible.builtin.command:
+    argv: [docker, volume, create, "{{ cert.volume }}"]
+  when: has_volume.rc != 0
+
+- name: "{{ cert.volume }}: has it a certificate already?"
+  ansible.builtin.command:
+    argv: [docker, run, --rm, --user, "0", -v, "{{ cert.volume }}:/tls", --entrypoint, sh, "{{ step_cli_image }}",
+           -c, "test -f /tls/tls.crt"]
+  register: has_cert
+  changed_when: false
+  failed_when: has_cert.rc not in [0, 1]
+
+- name: "{{ cert.volume }}: issue the first certificate"
+  when: has_cert.rc == 1
+  block:
+    # On the laptop: the services provisioner's password never leaves it. The token
+    # is single-use, lasts 5 minutes and names exactly this certificate.
+    - name: "{{ cert.volume }}: one-time token (on the laptop)"
+      ansible.builtin.command:
+        argv: >-
+          {{ ['step', 'ca', 'token', cert.names[0]]
+             + (cert.names | map('regex_replace', '^', '--san=') | list)
+             + ['--provisioner=services',
+                '--password-file=' ~ (services_provisioner_password_file | expanduser),
+                '--ca-url=' ~ ca_url_from_laptop,
+                '--root=' ~ ca_root_file] }}
+      register: cert_token
+      changed_when: false
+      no_log: true
+      delegate_to: localhost
+      become: false
+
+    - name: "{{ cert.volume }}: certificate, key and CA root into the volume"
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --rm
+          - --user
+          - "0"
+          - --add-host
+          - "{{ (stg_hosts | selectattr('name', 'eq', ca_url | urlsplit('hostname')) | first).name }}:{{ (stg_hosts | selectattr('name', 'eq', ca_url | urlsplit('hostname')) | first).ip }}"
+          - -v
+          - "{{ cert.volume }}:/tls"
+          - -e
+          - TOKEN
+          - --entrypoint
+          - sh
+          - "{{ step_cli_image }}"
+          - -c
+          - |
+            set -e
+            step ca root /tls/root_ca.crt --ca-url {{ ca_url }} --fingerprint {{ ca_root_fingerprint.stdout }} --force
+            step ca certificate '{{ cert.names[0] }}' /tls/tls.crt /tls/tls.key --token "$TOKEN" \
+              --ca-url {{ ca_url }} --root /tls/root_ca.crt --force
+            chown -R {{ cert.owner }}:{{ cert.owner }} /tls
+            chmod 600 /tls/tls.key
+            chmod 644 /tls/tls.crt /tls/root_ca.crt
+      environment:
+        TOKEN: "{{ cert_token.stdout }}"
+      no_log: true

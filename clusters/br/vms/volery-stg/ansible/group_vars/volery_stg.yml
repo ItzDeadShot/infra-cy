@@ -1,0 +1,80 @@
+# Settings shared by the three staging VMs. Secrets are never here: only the paths
+# on the laptop where they are kept (~/.config/volery, mode 600).
+
+# The VMs reach each other by name; there is no DNS for them yet.
+stg_hosts:
+  - {name: ca.stg.volery.bitranger.io, ip: 10.207.160.153}
+  - {name: fleet.stg.volery.bitranger.io, ip: 10.207.160.154}
+  - {name: core.stg.volery.bitranger.io, ip: 10.207.160.155}
+
+# ---- doco-cd: pulls the volery repo and deploys this VM's part of deploy/staging ----
+doco_cd_image: ghcr.io/kimdre/doco-cd:0.143.0@sha256:8e1fb7ecf57f7ccb945f10bc08c582b02ca807139f049f30f6ee66e32284130e
+volery_repo_url: https://github.com/BitRangerHQ/volery.git
+volery_repo_ref: refs/heads/main
+poll_interval: 60s
+
+# Git: the GitHub App volery-deploy-read (Contents and Metadata read-only, on volery only).
+github_app_id: 6323538
+github_app_installation_id: 195539345
+github_app_key_file: ~/.config/volery/volery-deploy-read.2026-12-21.private-key.pem
+
+# Images: the machine account bitranger-deploy, Read on the two packages only. GHCR
+# takes no App tokens (see central-backend CLAUDE.md, Deployment → Image pulls).
+ghcr_user: bitranger-deploy
+ghcr_token_file: ~/.config/volery/ghcr-pull-token
+
+# What doco-cd deploys on each VM, in order (deploy/staging/README.md in volery).
+doco_cd_deployments:
+  ca:
+    - name: volery-ca
+      working_dir: deploy/staging/ca
+      compose_files: [compose.yaml]
+  core:
+    - name: volery-core-postgres
+      working_dir: deploy/staging/core
+      compose_files: [postgres.yaml]
+    - name: volery-core-keycloak
+      working_dir: deploy/staging/core
+      compose_files: [keycloak.yaml]
+      depends_on: [volery-core-postgres]
+    - name: volery-core-migrate
+      working_dir: deploy/staging/core
+      compose_files: [migrate.yaml]
+      depends_on: [volery-core-postgres]
+    - name: volery-core
+      working_dir: deploy/staging/core
+      compose_files: [core.yaml]
+      depends_on: [volery-core-migrate, volery-core-keycloak]
+  fleet:
+    - name: volery-fleet-postgres
+      working_dir: deploy/staging/fleet
+      compose_files: [postgres.yaml]
+    - name: volery-fleet-migrate
+      working_dir: deploy/staging/fleet
+      compose_files: [migrate.yaml]
+      depends_on: [volery-fleet-postgres]
+    - name: volery-fleet-health
+      working_dir: deploy/staging/fleet
+      compose_files: [fleet-health.yaml]
+      depends_on: [volery-fleet-migrate]
+
+# ---- First certificates (tag certs; after the CA is up) ----
+step_cli_image: smallstep/step-cli:0.30.2@sha256:c75414251d4d8234945fb01e1374707dcc6a7adced88679bae4f0fd526331e74
+# From the laptop the CA is reached by IP (the names don't resolve there), so the CA
+# certificate must list this IP among its names (CA ceremony: --dns).
+ca_url_from_laptop: https://10.207.160.153:9000
+ca_url: https://ca.stg.volery.bitranger.io:9000
+ca_root_file: /Volumes/Yeah/Repos/Work/volery/deploy/staging/ca/step/certs/root_ca.crt
+services_provisioner_password_file: ~/.config/volery/staging-ca/services-password
+
+# One volume per service, holding its certificate, key and the CA root. The key is
+# owned by the user the service runs as (deploy/staging/README.md in volery).
+first_certs:
+  core:
+    - {volume: volery-core-postgres-tls, owner: 999, names: [postgres]}
+    - {volume: volery-core-keycloak-tls, owner: 1000, names: [core.stg.volery.bitranger.io, keycloak]}
+    - {volume: volery-core-tls, owner: 65532, names: [core.stg.volery.bitranger.io]}
+  fleet:
+    - {volume: volery-fleet-postgres-tls, owner: 999, names: [postgres]}
+    - {volume: volery-fleet-health-tls, owner: 65532, names: [fleet.stg.volery.bitranger.io, "urn:volery:service:fleet-health"]}
+  ca: []

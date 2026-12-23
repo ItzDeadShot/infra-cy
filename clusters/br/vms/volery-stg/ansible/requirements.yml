@@ -1,0 +1,7 @@
+# Collections the playbook uses, pinned. Install into this folder with:
+#   ansible-galaxy collection install -r requirements.yml -p collections
+collections:
+  - name: community.general # ufw
+    version: 14.1.0
+  - name: community.docker # docker_compose_v2
+    version: 5.4.2

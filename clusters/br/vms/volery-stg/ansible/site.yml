@@ -1,0 +1,239 @@
+# Sets up the Volery staging VMs after their first boot. cloud-init's vendor data
+# (../vendor-data.yaml) did the first boot: mirrors, chrony, Docker, sudo with a
+# password. Everything after it is here, so a rebuild is "recreate the VM, run this".
+#
+# Run it from this folder with -K (your sudo password, typed once): see README.md.
+# Tags: base, doco-cd (both run by default), certs (only when asked: after the CA is up).
+
+- name: Check the targets
+  hosts: volery_stg
+  tags: [always]
+  tasks:
+    - name: Each VM is Ubuntu 24.04, as cloud-init built it
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == "Ubuntu"
+          - ansible_facts.distribution_version == "24.04"
+          - stg_role in doco_cd_deployments
+        quiet: true
+
+    - name: Docker is installed (by the vendor data)
+      ansible.builtin.command: docker --version
+      changed_when: false
+
+- name: Base set-up
+  hosts: volery_stg
+  become: true
+  tags: [base]
+  tasks:
+    - name: The staging VMs know each other by name (no DNS for them yet)
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        marker: "# {mark} volery staging (managed by Ansible)"
+        block: |
+          {% for h in stg_hosts %}
+          {{ h.ip }} {{ h.name }}
+          {% endfor %}
+
+    - name: age (the VM's decryption key for doco-cd) and ufw
+      ansible.builtin.apt:
+        name: [age, ufw]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    # A preview (--check) installs nothing: the steps that need ufw or age are only
+    # previewed when they are already there.
+    - name: Are ufw and age installed?
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: [/usr/sbin/ufw, /usr/bin/age-keygen]
+      register: tools
+
+    - name: Note what the preview can check
+      ansible.builtin.set_fact:
+        can_ufw: "{{ not ansible_check_mode or tools.results[0].stat.exists }}"
+        can_age: "{{ not ansible_check_mode or tools.results[1].stat.exists }}"
+
+    # Allowed before the firewall goes on, so this SSH session survives. Docker's
+    # published ports (step-ca 9000, Keycloak 8443, ...) don't pass through ufw at
+    # all: Docker writes its own rules ahead of it. They are meant to be reachable on
+    # the LAN, and each is protected by TLS or mutual TLS.
+    - name: The firewall lets SSH in
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+        comment: ssh
+      when: can_ufw
+
+    - name: The firewall refuses everything else that comes in
+      community.general.ufw:
+        direction: incoming
+        default: deny
+      when: can_ufw
+
+    - name: The firewall is on
+      community.general.ufw:
+        state: enabled
+      when: can_ufw
+
+    - name: /etc/volery, for this VM's keys (root only)
+      ansible.builtin.file:
+        path: /etc/volery
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    # Made on the VM and never copied off it. doco-cd uses it to decrypt this VM's
+    # secrets in git; its public half goes into the volery repo's .sops.yaml.
+    - name: The VM's age key (kept if it exists)
+      ansible.builtin.command: age-keygen -o /etc/volery/age.key
+      args:
+        creates: /etc/volery/age.key
+      when: can_age
+
+    - name: Is there an age key? (a preview makes none)
+      ansible.builtin.stat:
+        path: /etc/volery/age.key
+      register: age_key
+
+    - name: The age key stays root-only
+      ansible.builtin.file:
+        path: /etc/volery/age.key
+        owner: root
+        group: root
+        mode: "0600"
+      when: age_key.stat.exists
+
+    - name: Read the age key's public half
+      ansible.builtin.command: age-keygen -y /etc/volery/age.key
+      register: age_public_key
+      changed_when: false
+      check_mode: false
+      when: age_key.stat.exists and can_age
+
+    - name: age-recipients/ on the laptop
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/age-recipients"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Keep the public half on the laptop (age-recipients/, safe to commit)
+      ansible.builtin.copy:
+        content: "{{ age_public_key.stdout }}\n"
+        dest: "{{ playbook_dir }}/age-recipients/{{ inventory_hostname }}.txt"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+      when: age_public_key is not skipped
+
+- name: doco-cd, the deploy agent
+  hosts: volery_stg
+  become: true
+  tags: [doco-cd]
+  handlers:
+    # A changed key, token or deployment list needs a new container: a restart keeps
+    # the old environment.
+    - name: Recreate doco-cd
+      community.docker.docker_compose_v2:
+        project_src: /opt/doco-cd
+        state: present
+        recreate: always
+      when: not ansible_check_mode or doco_cd_compose.stat.exists
+  tasks:
+    # A preview on a VM without doco-cd yet can't start it: there is no compose file.
+    - name: Is doco-cd set up already?
+      ansible.builtin.stat:
+        path: /opt/doco-cd/compose.yaml
+      register: doco_cd_compose
+
+    - name: /etc/volery/doco-cd, for doco-cd's credentials (root only)
+      ansible.builtin.file:
+        path: /etc/volery/doco-cd
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: /opt/doco-cd, for its compose file
+      ansible.builtin.file:
+        path: /opt/doco-cd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: The GitHub App's private key, to read the volery repo
+      ansible.builtin.copy:
+        src: "{{ github_app_key_file | expanduser }}"
+        dest: /etc/volery/doco-cd/github-app.pem
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      diff: false
+      notify: Recreate doco-cd
+
+    - name: The machine account's GHCR token, to pull the images
+      ansible.builtin.copy:
+        content: >-
+          DOCKER_AUTH_CONFIG={{ {'auths': {'ghcr.io': {'auth':
+          (ghcr_user ~ ':' ~ (lookup('ansible.builtin.file', ghcr_token_file | expanduser) | trim)) | b64encode}}}
+          | to_json }}
+        dest: /etc/volery/doco-cd/registry.env
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      diff: false
+      notify: Recreate doco-cd
+
+    - name: What doco-cd deploys on this VM
+      ansible.builtin.template:
+        src: poll.yaml.j2
+        dest: /etc/volery/doco-cd/poll.yaml
+        owner: root
+        group: root
+        mode: "0600"
+      notify: Recreate doco-cd
+
+    - name: doco-cd's compose file
+      ansible.builtin.template:
+        src: doco-cd.compose.yaml.j2
+        dest: /opt/doco-cd/compose.yaml
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Recreate doco-cd
+
+    - name: doco-cd runs
+      community.docker.docker_compose_v2:
+        project_src: /opt/doco-cd
+        state: present
+      when: not ansible_check_mode or doco_cd_compose.stat.exists
+
+- name: First certificates (only with --tags certs, once the CA is up)
+  hosts: volery_stg
+  become: true
+  tags: [certs, never]
+  tasks:
+    - name: The CA root's fingerprint, to check the root each VM downloads
+      ansible.builtin.command:
+        argv: [step, certificate, fingerprint, "{{ ca_root_file }}"]
+      register: ca_root_fingerprint
+      changed_when: false
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Each service's first certificate (renewed by its sidecar after that)
+      ansible.builtin.include_tasks: tasks/first-cert.yml
+      loop: "{{ first_certs[stg_role] }}"
+      loop_control:
+        loop_var: cert
+        label: "{{ cert.volume }}"

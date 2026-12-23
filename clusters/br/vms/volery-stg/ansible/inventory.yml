@@ -1,0 +1,20 @@
+# The three Volery staging VMs on br (VMIDs 106-108, see ../../../CLAUDE.md).
+volery_stg:
+  hosts:
+    volery-stg-ca:
+      ansible_host: 10.207.160.153
+      stg_name: ca.stg.volery.bitranger.io
+      stg_role: ca
+    volery-stg-fleet:
+      ansible_host: 10.207.160.154
+      stg_name: fleet.stg.volery.bitranger.io
+      stg_role: fleet
+    volery-stg-core:
+      ansible_host: 10.207.160.155
+      stg_name: core.stg.volery.bitranger.io
+      stg_role: core
+  vars:
+    ansible_user: iqrar
+    # The shared infra key only, never the personal one.
+    ansible_ssh_private_key_file: ~/.ssh/infra_ed25519
+    ansible_ssh_common_args: -o IdentitiesOnly=yes

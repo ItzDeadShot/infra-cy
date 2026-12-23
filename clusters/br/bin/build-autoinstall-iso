@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Remaster an Ubuntu live-server ISO so it installs unattended from vms/<vm>/user-data.yaml.
+# Usage: bin/build-autoinstall-iso <vm-name> <official.iso> <out.iso>
+# Adds `autoinstall ds=nocloud;s=/cdrom/nocloud/` to the first GRUB entry, sets the GRUB timeout to 1s,
+# and puts nocloud/{user-data,meta-data} on the ISO. Needs xorriso and openssl.
+set -euo pipefail
+vm=$1 src=$2 out=$3
+here=$(cd "$(dirname "$0")/.." && pwd)
+pwfile=~/.br-proxmox/$vm-iqrar.password
+pub=$(cat ~/.ssh/infra_ed25519.pub)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+mkdir -p "$work/nocloud"
+hash=$(openssl passwd -6 -stdin < "$pwfile")
+python3 -I - "$here/vms/$vm/user-data.yaml" "$work/nocloud/user-data" "$hash" "$pub" <<'EOF'
+import sys
+src, dst, h, pub = sys.argv[1:]
+s = open(src).read().replace("@@PASSWORD_HASH@@", h).replace("@@SSH_PUBKEY@@", pub)
+assert "@@" not in s
+open(dst, "w").write(s)
+EOF
+printf 'instance-id: %s-%s\nlocal-hostname: %s\n' "$vm" "$(date +%s)" "$vm" > "$work/nocloud/meta-data"
+
+xorriso -osirrox on -indev "$src" -extract /boot/grub/grub.cfg "$work/grub.cfg" 2>/dev/null
+chmod u+w "$work/grub.cfg"
+python3 -I - "$work/grub.cfg" <<'EOF'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"set timeout=\d+", "set timeout=1", s, count=1)
+s, n = re.subn(r"(linux\s+/casper/vmlinuz)\s+---", r"\1 autoinstall ds=nocloud\\;s=/cdrom/nocloud/ ---", s, count=1)
+assert n == 1, "first linux line not found"
+open(p, "w").write(s)
+EOF
+
+rm -f "$out"
+xorriso -indev "$src" -outdev "$out" \
+  -map "$work/grub.cfg" /boot/grub/grub.cfg \
+  -map "$work/nocloud" /nocloud \
+  -boot_image any replay 2>&1 | grep -Ei "error|fail|written" || true
+echo "built $out"

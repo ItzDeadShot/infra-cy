@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Usage: bin/pve [GET|POST|PUT|DELETE] /api/path [curl -d args...]
+#        bin/pve --whoami   -> prints "<host> <token source>" for that method (never the token)
+# Tokens come from the macOS login Keychain (never from this repo):
+#   pve-cyres-readonly  read-only token (PVEAuditor), used for GET; readable without a prompt
+#   pve-cyres-admin     admin token, used for POST/PUT/DELETE; no app is trusted, so macOS asks for your login password
+#   (Keychain account = token id, e.g. iqrar@pam!readonly; password = the token secret only)
+# Fallback while migrating: legacy files ~/.cyres-proxmox/token-ro and ~/.cyres-proxmox/token.
+# Overrides: PVE_HOST (host), PVE_TOKEN_FILE (token file), PVE_TOKEN_STDIN=1 (read "id=secret" from stdin; used by bin/pve-type).
+set -euo pipefail
+HOST="${PVE_HOST:-10.207.160.177}"
+KC=pve-cyres
+DIR=~/.cyres-proxmox
+METHOD=GET
+case "${1:-}" in GET|POST|PUT|DELETE) METHOD=$1; shift;; esac
+kc_has() { security find-generic-password -s "$1" >/dev/null 2>&1; }
+if [ "${PVE_TOKEN_STDIN:-}" = 1 ]; then SRC=stdin
+elif [ -n "${PVE_TOKEN_FILE:-}" ]; then SRC=$PVE_TOKEN_FILE
+elif [ "$METHOD" = GET ] && kc_has "$KC-readonly"; then SRC=keychain:$KC-readonly
+elif [ "$METHOD" = GET ] && [ -s "$DIR/token-ro" ]; then SRC=$DIR/token-ro
+elif kc_has "$KC-admin"; then SRC=keychain:$KC-admin
+else SRC=$DIR/token; fi
+if [ "${1:-}" = --whoami ]; then echo "$HOST $SRC"; exit 0; fi
+path=$1; shift
+# A GET must stay a GET: refuse curl flags that change the method or send a body.
+if [ "$METHOD" = GET ]; then
+  for a in "$@"; do
+    case $a in -X*|--request*|-d*|--data*|-F*|--form*|-T*|--upload-file*|--json*)
+      echo "bin/pve: '$a' not allowed with GET; give the method as the first argument" >&2; exit 2;; esac
+  done
+fi
+case $SRC in
+  stdin) IFS= read -r auth ;;
+  keychain:*)
+    svc=${SRC#keychain:}
+    acct=$(security find-generic-password -s "$svc" | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')
+    sec=$(security find-generic-password -s "$svc" -w) || { echo "bin/pve: Keychain read of $svc was refused or failed" >&2; exit 3; }
+    auth="$acct=$sec" ;;
+  *) auth=$(tr -d '\n' < "$SRC") ;;
+esac
+curl -sSk -X "$METHOD" -H @- "https://$HOST:8006/api2/json$path" "$@" <<<"Authorization: PVEAPIToken=$auth"
