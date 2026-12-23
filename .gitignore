@@ -1,6 +1,7 @@
 # Personal Claude Code files
 CLAUDE.local.md
-.claude/settings.local.json
+# Any folder: Claude is started in clusters/<name>/, so approvals land there too.
+**/.claude/settings.local.json
 
 # Secrets (should never be in this repo; tokens and passwords live in ~/.<cluster>-proxmox/)
 .env
@@ -15,6 +16,10 @@ id_*
 *_ed25519
 *_rsa
 !*.pub
+# age private keys (the public recipients in */age-recipients/*.txt are meant to be committed)
+*.agekey
+keys.txt
+age-key*.txt
 
 # Terraform / OpenTofu state and caches (for future providers)
 *.tfstate
@@ -27,6 +32,7 @@ crash.log
 # Ansible
 *.retry
 .vault_pass*
+.ansible/
 
 # Large or generated artefacts
 *.iso
